@@ -34,6 +34,51 @@ function escapeHtml(s) {
         .replace(/'/g, '&#39;');
 }
 
+/** Get USDC chain config from p2pago SDK. Returns { name, chainId, usdcAddress, decimals } or null. */
+function getChainUsdc(chainId) {
+    const sdk = typeof window !== 'undefined' ? window.Zkp2pDonate : null;
+    if (!sdk?.getSupportedChains) return null;
+    const chains = sdk.getSupportedChains();
+    const chain = chains[chainId];
+    if (!chain?.tokens) return null;
+    const usdc = chain.tokens.find((t) => t.symbol === 'USDC');
+    return usdc ? { name: chain.name, chainId: chain.chainId, usdcAddress: usdc.address, decimals: usdc.decimals } : null;
+}
+
+/** Check extension availability with SDK or fallback to globals. */
+function isZkp2pAvailable() {
+    const sdk = typeof window !== 'undefined' ? window.Zkp2pDonate : null;
+    const status = sdk?.getZkp2pStatus?.();
+    if (status?.available) return true;
+    return typeof window !== 'undefined' && (typeof window.peer !== 'undefined' || typeof window.zktls !== 'undefined');
+}
+
+/** Wait for extension availability (SDK helper when present, fallback to polling). */
+function waitForZkp2pAvailable(timeoutMs = 8000) {
+    const sdk = typeof window !== 'undefined' ? window.Zkp2pDonate : null;
+    if (sdk?.whenExtensionAvailable) {
+        return sdk.whenExtensionAvailable({ timeoutMs });
+    }
+    if (typeof window === 'undefined') return Promise.resolve();
+
+    return new Promise((resolve) => {
+        const deadline = Date.now() + timeoutMs;
+        const check = () => {
+            if (isZkp2pAvailable() || Date.now() >= deadline) {
+                cleanup();
+                resolve();
+            }
+        };
+        const onInitialized = () => check();
+        const cleanup = () => {
+            window.removeEventListener('zktls#initialized', onInitialized);
+            clearInterval(intervalId);
+        };
+        window.addEventListener('zktls#initialized', onInitialized);
+        const intervalId = setInterval(check, 100);
+    });
+}
+
 class PDFEditorApp {
     constructor() {
         this.pdfHandler = new PDFHandler();
@@ -56,6 +101,9 @@ class PDFEditorApp {
         /** Current mode: 'edit' (full editing) or 'fill' (signing/filling forms) */
         this.mode = 'edit';
 
+        /** True if document has unsaved changes (for beforeunload warning) */
+        this._documentDirty = false;
+
         this.init();
     }
 
@@ -69,6 +117,10 @@ class PDFEditorApp {
             this.updateHistoryButtons();
             this.updateSigningFlowBanner();
         });
+        this.canvasManager.setOnDocumentModified(() => {
+            this._documentDirty = true;
+        });
+        this.setupUnsavedChangesWarning();
         this.setupDragAndDrop();
         this.setupKeyboardShortcuts();
         this.initSignaturePad();
@@ -80,7 +132,39 @@ class PDFEditorApp {
         this.setupBulkFillModal();
         this.setupExpectedSignersModal();
         this.setupSupportPromptModal();
+        this.setupPaymentMethodModal();
+        this.setupPayWalletModal();
+        this.setupZkp2pExtensionDetection();
         this.handleSupportReturnOnLoad();
+    }
+
+    /**
+     * When user returns to tab (e.g. after installing Peer extension), re-check
+     * and refresh payment method modal if extension is now available.
+     */
+    setupUnsavedChangesWarning() {
+        if (typeof window === 'undefined') return;
+        window.addEventListener('beforeunload', (e) => {
+            if (this._documentDirty && this.pdfHandler?.isLoaded?.()) {
+                e.preventDefault();
+            }
+        });
+    }
+
+    setupZkp2pExtensionDetection() {
+        if (typeof window === 'undefined') return;
+        const checkAndRefresh = () => {
+            if (isZkp2pAvailable() && !this.paymentMethodModal?.classList.contains('hidden')) {
+                this.showPaymentMethodModal(this._paymentMethodAmount, this._paymentMethodMode);
+                toast.success('Extension detected! You can now pay with Venmo / Cash App.');
+            }
+        };
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') checkAndRefresh();
+        });
+
+        window.addEventListener('zktls#initialized', checkAndRefresh);
     }
 
     /**
@@ -151,6 +235,7 @@ class PDFEditorApp {
         this.templateEditModal = document.getElementById('template-edit-modal');
         this.bulkFillModal = document.getElementById('bulk-fill-modal');
         this.supportPromptModal = document.getElementById('support-prompt-modal');
+        this.paymentMethodModal = document.getElementById('payment-method-modal');
     }
 
     setupImageInsert() {
@@ -194,13 +279,13 @@ class PDFEditorApp {
         // Send / Templates / Bulk Fill (send gated by support status)
         this.btnSend?.addEventListener('click', () => this.maybeShowSendModal());
 
-        // Donate
-        this.btnDonate?.addEventListener('click', () => this.handleDonate());
+        // Donate (opens pay-to-use modal first so user can set amount and choose time/uses)
+        this.btnDonate?.addEventListener('click', () => this.showSupportPromptModal(null, null));
 
         // Welcome screen support link
         document.getElementById('welcome-donate-link')?.addEventListener('click', (e) => {
             e.preventDefault();
-            this.handleDonate();
+            this.showSupportPromptModal(null, null);
         });
         this.btnTemplates?.addEventListener('click', () => this.showTemplatesModal());
         this.btnBulkFill?.addEventListener('click', async () => this.showBulkFillModal());
@@ -1656,6 +1741,8 @@ class PDFEditorApp {
             } else {
                 this.switchMode('edit');
             }
+
+            this._documentDirty = false;
 
             // Update UI
             this.welcomeScreen.classList.add('hidden');
@@ -3238,6 +3325,7 @@ class PDFEditorApp {
             const result = await this.getExportedPDF();
             if (result) {
                 this.exporter.downloadPDF(result.bytes, result.exportName);
+                this._documentDirty = false;
                 markFirstDocumentUsed();
                 consumeSupportUse();
             }
@@ -3368,6 +3456,7 @@ class PDFEditorApp {
             if (ccVal) mailto += `&cc=${encodeURIComponent(ccVal)}`;
             if (bccVal) mailto += `&bcc=${encodeURIComponent(bccVal)}`;
             window.location.href = mailto;
+            this._documentDirty = false;
             markFirstDocumentUsed();
             consumeSupportUse();
             this.hideSendModal();
@@ -4288,9 +4377,9 @@ class PDFEditorApp {
         this._supportPromptPendingActionType = null;
 
         const updateLabels = () => {
-            const amt = Math.max(0.5, parseFloat(amountInput?.value || '1') || 1);
-            if (timeLabel) timeLabel.textContent = ' ' + formatDuration(getDurationDaysForAmount(amt));
-            if (usesLabel) usesLabel.textContent = ' ' + String(getUsesForAmount(amt)) + ' ';
+            const amt = Math.max(0.01, parseFloat(amountInput?.value || '1') || 1);
+            if (timeLabel) timeLabel.textContent = formatDuration(getDurationDaysForAmount(amt));
+            if (usesLabel) usesLabel.textContent = String(getUsesForAmount(amt));
         };
 
         amountInput?.addEventListener('input', updateLabels);
@@ -4307,12 +4396,12 @@ class PDFEditorApp {
         [payTimeBtn, payUsesBtn].forEach((btn) => {
             if (!btn) return;
             btn.addEventListener('click', () => {
-                const amt = Math.max(0.5, parseFloat(amountInput?.value || '1') || 1);
+                const amt = Math.max(0.01, parseFloat(amountInput?.value || '1') || 1);
                 const mode = btn.dataset.mode === 'uses' ? 'uses' : 'time';
                 const actionType = this._supportPromptPendingActionType;
                 if (actionType) sessionStorage.setItem('freePdfPendingSupportAction', actionType);
-                this.handleDonate(amt, mode);
                 this.hideSupportPromptModal();
+                this.showPaymentMethodModal(amt, mode);
             });
         });
 
@@ -4328,8 +4417,8 @@ class PDFEditorApp {
         if (amountInput) amountInput.value = '1';
         const timeLabel = document.getElementById('support-time-label');
         const usesLabel = document.getElementById('support-uses-label');
-        if (timeLabel) timeLabel.textContent = ' ' + formatDuration(getDurationDaysForAmount(1));
-        if (usesLabel) usesLabel.textContent = ' ' + String(getUsesForAmount(1)) + ' ';
+        if (timeLabel) timeLabel.textContent = formatDuration(getDurationDaysForAmount(1));
+        if (usesLabel) usesLabel.textContent = String(getUsesForAmount(1));
         this.supportPromptModal?.classList.remove('hidden');
     }
 
@@ -4337,6 +4426,350 @@ class PDFEditorApp {
         this._supportPromptOnProceed = null;
         this._supportPromptPendingActionType = null;
         this.supportPromptModal?.classList.add('hidden');
+    }
+
+    setupPaymentMethodModal() {
+        const modal = this.paymentMethodModal;
+        if (!modal) return;
+
+        const closeBtn = document.getElementById('payment-method-modal-close');
+        const optionsEl = document.getElementById('payment-method-options');
+        const venmoInstallEl = document.getElementById('payment-method-venmo-install');
+        const installLink = document.getElementById('payment-method-install-link');
+
+        this._paymentMethodAmount = 5;
+        this._paymentMethodMode = 'time';
+
+        closeBtn?.addEventListener('click', () => this.hidePaymentMethodModal());
+
+        modal?.addEventListener('click', (e) => {
+            if (e.target === modal) this.hidePaymentMethodModal();
+        });
+
+        optionsEl?.addEventListener('click', (e) => {
+            const btn = e.target.closest('[data-pay-method]');
+            if (!btn) return;
+            const method = btn.dataset.payMethod;
+            if (method === 'wallet') this.handlePayWithWallet();
+            else if (method === 'venmo') this.handlePayWithVenmo();
+        });
+    }
+
+    showPaymentMethodModal(amount, mode) {
+        this._paymentMethodAmount = amount ?? 5;
+        this._paymentMethodMode = mode ?? 'time';
+
+        const sdk = typeof window !== 'undefined' ? window.Zkp2pDonate : null;
+        if (!sdk) {
+            toast.warning('Payment feature is temporarily unavailable.');
+            return;
+        }
+        const walletStatus = sdk?.getWalletStatus?.() ?? { available: false };
+        const zkp2pAvailable = isZkp2pAvailable();
+        if (typeof console !== 'undefined' && console.log) {
+            console.log('[free-pdf] Peer extension diagnostic:', {
+                peer: typeof window.peer,
+                zktls: typeof window.zktls,
+                sdkStatus: sdk.getZkp2pStatus?.(),
+                origin: window.location.origin,
+                detected: zkp2pAvailable,
+            });
+        }
+
+        const optionsEl = document.getElementById('payment-method-options');
+        if (!optionsEl) return;
+
+        const option1 = walletStatus.available ? 'wallet' : 'venmo';
+        const option2 = walletStatus.available ? 'venmo' : 'wallet';
+
+        const walletBody = !walletStatus.available
+            ? '<p class="payment-method-wallet-hint">Works with mobile wallet, WalletConnect, or browser extension</p><button type="button" class="btn btn-primary payment-method-btn" data-pay-method="wallet">Pay with Ethereum wallet</button>'
+            : '<button type="button" class="btn btn-primary payment-method-btn" data-pay-method="wallet">Pay with Ethereum wallet</button>';
+
+        const venmoHint = window.location.port && window.location.port !== '3000'
+            ? ' The Peer extension may only inject on the same origin as the ZKP2P demo (e.g. port 3000). Try running this app on port 3000 (<code>python -m http.server 3000</code> or <code>npx serve -p 3000 .</code>) and open http://localhost:3000.'
+            : '';
+        const venmoBody = zkp2pAvailable
+            ? '<button type="button" class="btn btn-primary payment-method-btn" data-pay-method="venmo">Pay with Venmo / Cash App</button>'
+            : '<p class="payment-method-venmo-option">Uses the Peer extension. If it\'s installed, click below to open the payment flow; otherwise you\'ll be sent to install it.' + venmoHint + '</p><button type="button" class="btn btn-primary payment-method-btn" data-pay-method="venmo">Pay with Venmo / Cash App</button>';
+
+        const makeOption = (method, title, body, expanded = false) =>
+            `<div class="payment-method-option" data-pay-method="${method}">
+                <button type="button" class="payment-method-option-header" aria-expanded="${expanded}">
+                    <span class="payment-method-option-title">${title}</span>
+                    <span class="payment-method-option-chevron" aria-hidden="true">▼</span>
+                </button>
+                <div class="payment-method-option-body${expanded ? '' : ' collapsed'}">${body}</div>
+            </div>`;
+
+        const opt1Html = option1 === 'wallet'
+            ? makeOption('wallet', 'Pay with Ethereum wallet', walletBody, true)
+            : makeOption('venmo', 'Pay with Venmo / Cash App', venmoBody, true);
+        const opt2Html = option2 === 'wallet'
+            ? makeOption('wallet', 'Pay with Ethereum wallet', walletBody, false)
+            : makeOption('venmo', 'Pay with Venmo / Cash App', venmoBody, false);
+
+        optionsEl.innerHTML = opt1Html + opt2Html;
+
+        optionsEl.querySelectorAll('.payment-method-option-header').forEach((h) => {
+            h.addEventListener('click', () => {
+                const opt = h.closest('.payment-method-option');
+                const body = opt?.querySelector('.payment-method-option-body');
+                body?.classList.toggle('collapsed');
+                const expanded = !body?.classList.contains('collapsed');
+                h.setAttribute('aria-expanded', String(expanded));
+            });
+        });
+
+        this.paymentMethodModal?.classList.remove('hidden');
+
+        if (!zkp2pAvailable) {
+            waitForZkp2pAvailable(8000).then(() => {
+                if (isZkp2pAvailable() && !this.paymentMethodModal?.classList.contains('hidden')) {
+                    this.showPaymentMethodModal(this._paymentMethodAmount, this._paymentMethodMode);
+                    toast.success('Extension detected! You can now pay with Venmo / Cash App.');
+                }
+            });
+        }
+    }
+
+    hidePaymentMethodModal() {
+        this.paymentMethodModal?.classList.add('hidden');
+    }
+
+    handlePayWithWallet() {
+        this.hidePaymentMethodModal();
+        this.showPayWalletModal();
+    }
+
+    handlePayWithVenmo() {
+        this.hidePaymentMethodModal();
+        this.handleDonate(this._paymentMethodAmount, this._paymentMethodMode);
+    }
+
+    setupPayWalletModal() {
+        const modal = document.getElementById('pay-wallet-modal');
+        const closeBtn = document.getElementById('pay-wallet-modal-close');
+        const addressEl = document.getElementById('pay-wallet-address');
+        const copyBtn = document.getElementById('pay-wallet-copy');
+        const qrEl = document.getElementById('pay-wallet-qr');
+        const sentBtn = document.getElementById('pay-wallet-sent');
+        const networkSelect = document.getElementById('pay-wallet-network');
+        const hintEl = document.getElementById('pay-wallet-hint');
+
+        const parseAmountToUnits = (value, decimals) => {
+            const trimmed = (value || '').trim();
+            if (!trimmed || !/^\d+(\.\d+)?$/.test(trimmed)) return null;
+            const [whole, frac = ''] = trimmed.split('.');
+            const fracPadded = (frac + '0'.repeat(decimals)).slice(0, decimals);
+            const normalized = `${whole || '0'}${fracPadded}`;
+            const cleaned = normalized.replace(/^0+(?=\d)/, '');
+            return cleaned || '0';
+        };
+
+        const app = this;
+        const updatePayWalletUI = () => {
+            const addr = addressEl?.textContent?.trim();
+            if (!addr || addr === 'Resolving…') return;
+            const chainId = parseInt(networkSelect?.value || '8453', 10);
+            const net = getChainUsdc(chainId);
+            if (hintEl && net) {
+                hintEl.textContent = `Send USDC on ${net.name} (chain ID ${chainId}).`;
+            }
+            if (qrEl && typeof QRCode !== 'undefined') {
+                const amountInput = document.getElementById('pay-wallet-amount');
+                const amountUnits = net ? parseAmountToUnits(amountInput?.value, net.decimals) : null;
+                const amountParam = amountUnits && amountUnits !== '0' ? `&uint256=${amountUnits}` : '';
+                const qrText = /^0x[a-fA-F0-9]{40}$/.test(addr)
+                    ? net?.usdcAddress
+                        ? `ethereum:${net.usdcAddress}@${chainId}/transfer?address=${addr}${amountParam}`
+                        : `ethereum:${addr}@${chainId}`
+                    : addr;
+                qrEl.innerHTML = '';
+                new QRCode(qrEl, { text: qrText, width: 180, height: 180 });
+            }
+        };
+
+        closeBtn?.addEventListener('click', () => app.hidePayWalletModal());
+        modal?.addEventListener('click', (e) => { if (e.target === modal) app.hidePayWalletModal(); });
+
+        networkSelect?.addEventListener('change', () => {
+            updatePayWalletUI();
+            updateAmountRow?.();
+        });
+        document.getElementById('pay-wallet-amount')?.addEventListener('input', updatePayWalletUI);
+
+        copyBtn?.addEventListener('click', async () => {
+            const addr = addressEl?.textContent?.trim();
+            if (addr && navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(addr);
+                toast.success('Address copied');
+            }
+        });
+
+        sentBtn?.addEventListener('click', () => {
+            recordSupportDonation(app._paymentMethodAmount, app._paymentMethodMode);
+            app.hidePayWalletModal();
+            const pending = sessionStorage.getItem('freePdfPendingSupportAction');
+            if (pending === 'download' && app.pdfHandler?.isLoaded()) app.exportPDF();
+            else if (pending === 'send' && app.pdfHandler?.isLoaded()) app.showSendModal();
+            else if (app._supportPromptOnProceed) app._supportPromptOnProceed();
+            toast.success('Thank you for your support!');
+        });
+
+        const connectBtn = document.getElementById('pay-wallet-connect-btn');
+        const connectRow = document.getElementById('pay-wallet-connect-row');
+        const amountRow = document.getElementById('pay-wallet-amount-row');
+        const amountInput = document.getElementById('pay-wallet-amount');
+        const amountLabel = document.getElementById('pay-wallet-amount-label');
+        const updateAmountRow = () => {
+            const chainId = parseInt(networkSelect?.value || '8453', 10);
+            const net = getChainUsdc(chainId);
+            if (amountRow && amountLabel && amountInput && net) {
+                amountLabel.textContent = 'Amount (USDC)';
+                amountInput.placeholder = '1.00';
+            }
+        };
+        if (connectBtn && connectRow) {
+            connectBtn.addEventListener('click', () => app.handlePayWalletConnect());
+            if (typeof window.WalletConnectFreePdf !== 'undefined' && window.WalletConnectFreePdf?.initWalletConnectProvider) {
+                connectRow.classList.remove('hidden');
+                if (amountRow) amountRow.classList.remove('hidden');
+            }
+        }
+    }
+
+    async showPayWalletModal() {
+        const modal = document.getElementById('pay-wallet-modal');
+        const addressEl = document.getElementById('pay-wallet-address');
+        const qrEl = document.getElementById('pay-wallet-qr');
+        const networkSelect = document.getElementById('pay-wallet-network');
+        const recipient = 'p2pago.fkey.id';
+
+        if (!modal || !addressEl || !qrEl) return;
+
+        addressEl.textContent = 'Resolving…';
+        qrEl.innerHTML = '';
+        this._payWalletResolvedAddress = null;
+
+        modal.classList.remove('hidden');
+
+        const sdk = window.Zkp2pDonate;
+        try {
+            if (sdk?.resolveRecipient) {
+                const addr = await sdk.resolveRecipient(recipient);
+                addressEl.textContent = addr;
+                this._payWalletResolvedAddress = addr;
+            } else {
+                addressEl.textContent = recipient;
+                this._payWalletResolvedAddress = recipient;
+            }
+        } catch (_) {
+            addressEl.textContent = recipient;
+            this._payWalletResolvedAddress = recipient;
+        }
+
+        const chainId = parseInt(networkSelect?.value || '8453', 10);
+        const hintEl = document.getElementById('pay-wallet-hint');
+        const net = getChainUsdc(chainId);
+        if (hintEl && net) {
+            hintEl.textContent = `Send USDC on ${net.name} (chain ID ${chainId}).`;
+        }
+
+        const amountLabel = document.getElementById('pay-wallet-amount-label');
+        const amountInput = document.getElementById('pay-wallet-amount');
+        if (amountLabel && amountInput) {
+            amountLabel.textContent = 'Amount (USDC)';
+            amountInput.placeholder = '1.00';
+            amountInput.value = '';
+        }
+
+        const addr = this._payWalletResolvedAddress || addressEl.textContent.trim();
+        if (addr && typeof QRCode !== 'undefined') {
+            const qrText = /^0x[a-fA-F0-9]{40}$/.test(addr)
+                ? net?.usdcAddress
+                    ? `ethereum:${net.usdcAddress}@${chainId}/transfer?address=${addr}`
+                    : `ethereum:${addr}@${chainId}`
+                : addr;
+            qrEl.innerHTML = '';
+            new QRCode(qrEl, { text: qrText, width: 180, height: 180 });
+        }
+    }
+
+    hidePayWalletModal() {
+        document.getElementById('pay-wallet-modal')?.classList.add('hidden');
+    }
+
+    async handlePayWalletConnect() {
+        const wc = window.WalletConnectFreePdf;
+        if (!wc?.initWalletConnectProvider) {
+            toast.warning('WalletConnect is not available. Use "I\'ve sent" after sending manually.');
+            return;
+        }
+        const addressEl = document.getElementById('pay-wallet-address');
+        const networkSelect = document.getElementById('pay-wallet-network');
+        const amountInput = document.getElementById('pay-wallet-amount');
+        const recipient = addressEl?.textContent?.trim();
+        if (!recipient || recipient === 'Resolving…' || !/^0x[a-fA-F0-9]{40}$/.test(recipient)) {
+            toast.error('Address not ready. Please wait.');
+            return;
+        }
+        const chainId = parseInt(networkSelect?.value || '8453', 10);
+        const amountStr = amountInput?.value?.trim() || amountInput?.placeholder || '';
+        const normalized = (amountStr || '').trim();
+        if (!/^\d+(\.\d+)?$/.test(normalized)) {
+            toast.error('Enter a valid USDC amount.');
+            return;
+        }
+        const parseAmountToUnits = (value, decimals) => {
+            const [whole, frac = ''] = value.split('.');
+            const fracPadded = (frac + '0'.repeat(decimals)).slice(0, decimals);
+            const normalizedVal = `${whole || '0'}${fracPadded}`;
+            const cleaned = normalizedVal.replace(/^0+(?=\d)/, '');
+            return cleaned || '0';
+        };
+        const net = getChainUsdc(chainId);
+        if (!net?.usdcAddress) {
+            toast.error('USDC is not supported on this network.');
+            return;
+        }
+        const amountUnits = parseAmountToUnits(normalized, net.decimals);
+        if (!amountUnits || amountUnits === '0') {
+            toast.error('Enter the amount you want to send.');
+            return;
+        }
+        try {
+            const provider = await wc.initWalletConnectProvider();
+            if (!provider) throw new Error('Provider init failed');
+            await provider.connect();
+            const ethers = window.ethers;
+            const BrowserProvider = ethers?.BrowserProvider ?? ethers?.providers?.BrowserProvider;
+            if (!BrowserProvider) throw new Error('ethers not available');
+            const web3Provider = new BrowserProvider(provider);
+            const signer = await web3Provider.getSigner();
+            const iface = new ethers.Interface(['function transfer(address to, uint256 value) returns (bool)']);
+            const data = iface.encodeFunctionData('transfer', [recipient, BigInt(amountUnits)]);
+            const tx = await signer.sendTransaction({
+                to: net.usdcAddress,
+                data,
+                chainId,
+            });
+            const receipt = await tx.wait();
+            if (receipt?.status === 1 && receipt?.hash) {
+                recordSupportDonation(this._paymentMethodAmount, this._paymentMethodMode);
+                this.hidePayWalletModal();
+                const pending = sessionStorage.getItem('freePdfPendingSupportAction');
+                if (pending === 'download' && this.pdfHandler?.isLoaded()) this.exportPDF();
+                else if (pending === 'send' && this.pdfHandler?.isLoaded()) this.showSendModal();
+                else if (this._supportPromptOnProceed) this._supportPromptOnProceed();
+                toast.success('Thank you for your support!');
+            } else {
+                toast.error('Transaction did not succeed.');
+            }
+        } catch (e) {
+            console.error('WalletConnect error:', e);
+            toast.error(e?.message || 'Could not complete payment.');
+        }
     }
 
     /**
@@ -4358,14 +4791,12 @@ class PDFEditorApp {
 
         try {
             sdk.openDonation({
-                recipientAddress: 'p2pago.fkey.id',
+                recipientAddress: sdk.P2PAGO_DEFAULT_RECIPIENT || 'p2pago.fkey.id',
                 amountUsd: amount,
                 callbackUrl,
-                openInstallPageIfMissing: true,
                 referrer: 'free-pdf',
-                // Base USDC — better for small donations; batch swap to ETH on CowSwap etc. for lower fees
                 toToken: '8453:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
-                onSmallAmountWarning: amount < 2 ? (msg) => { toast.warning(msg); return confirm('Continue?'); } : undefined
+                openInstallPageIfMissing: true,
             });
         } catch (err) {
             console.error('Donation error:', err);
@@ -4376,14 +4807,36 @@ class PDFEditorApp {
     /**
      * On load: check for ?support_return=1&amount=X from donation callback.
      */
-    handleSupportReturnOnLoad() {
+    async handleSupportReturnOnLoad() {
         const params = new URLSearchParams(window.location.search);
         const supportReturn = params.get('support_return');
         const amount = params.get('amount');
         if (supportReturn !== '1' || !amount) return;
 
-        const amountNum = Math.max(0.5, parseFloat(amount) || 1);
+        const amountNum = Math.max(0.01, parseFloat(amount) || 1);
         const mode = params.get('mode') === 'uses' ? 'uses' : 'time';
+        const txHash = params.get('txHash') || params.get('tx');
+        const chainId = parseInt(params.get('chainId') || '8453', 10);
+
+        if (txHash && /^0x[a-fA-F0-9]{64}$/.test(txHash)) {
+            try {
+                const sdk = window.Zkp2pDonate;
+                if (sdk?.resolveRecipient && sdk?.verifyPaymentTx) {
+                    const recipient = await sdk.resolveRecipient('p2pago.fkey.id');
+                    const net = getChainUsdc(chainId);
+                    const ok = await sdk.verifyPaymentTx({
+                        txHash,
+                        chainId,
+                        recipientAddress: recipient,
+                        tokenAddress: net?.usdcAddress,
+                    });
+                    if (!ok) {
+                        toast.warning('Could not verify donation on-chain. Support recorded anyway.');
+                    }
+                }
+            } catch (_) { /* ignore */ }
+        }
+
         recordSupportDonation(amountNum, mode);
 
         const pending = sessionStorage.getItem('freePdfPendingSupportAction');
@@ -5378,7 +5831,20 @@ class PDFEditorApp {
     }
 }
 
+// Infer app base path (root vs sub-path deployment) for PWA service worker
+function getPwaBasePath() {
+    const pathname = document.location.pathname;
+    const dir = pathname.replace(/\/?[^/]*$/, '') || '/';
+    return dir;
+}
+
 // Initialize app when DOM is ready
 document.addEventListener('DOMContentLoaded', () => {
+    if ('serviceWorker' in navigator) {
+        const base = getPwaBasePath();
+        const swUrl = base === '/' ? 'sw.js' : base + '/sw.js';
+        const scope = base === '/' ? '/' : base + '/';
+        navigator.serviceWorker.register(swUrl, { scope }).catch(() => {});
+    }
     window.pdfEditor = new PDFEditorApp();
 });

@@ -35,7 +35,7 @@ export function markFirstDocumentUsed() {
  * @returns {string}
  */
 export function formatDuration(days) {
-    const d = Math.max(1, Math.floor(days));
+    const d = Math.max(1, Math.round(days));
     if (d >= 30) {
         const months = Math.floor(d / 30);
         return months === 1 ? '1 month' : `${months} months`;
@@ -53,7 +53,7 @@ export function formatDuration(days) {
  */
 export function getDurationDaysForAmount(amountUsd) {
     const amt = Math.max(0, Number(amountUsd) || 0);
-    return Math.max(1, Math.floor(amt * 7));
+    return Math.max(1, Math.round(amt * 7));
 }
 
 /**
@@ -62,7 +62,7 @@ export function getDurationDaysForAmount(amountUsd) {
  */
 export function getUsesForAmount(amountUsd) {
     const amt = Math.max(0, Number(amountUsd) || 0);
-    return Math.max(1, Math.floor(amt * 5));
+    return Math.max(1, Math.round(amt * 5));
 }
 
 /**
@@ -72,7 +72,7 @@ export function getUsesForAmount(amountUsd) {
  */
 export function recordSupportDonation(amountUsd, mode = 'time') {
     try {
-        const amt = Math.max(0.5, Number(amountUsd) || 1);
+        const amt = Math.max(0.01, Number(amountUsd) || 1);
         const data = {
             lastDonationAt: Date.now(),
             amountUsd: amt,

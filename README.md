@@ -74,12 +74,12 @@ Ideas to keep in sync as the app evolves:
 
 ### Libraries Used
 
-| Library | Purpose | CDN |
-|---------|---------|-----|
-| [PDF.js](https://mozilla.github.io/pdf.js/) | PDF rendering in canvas | Mozilla's PDF rendering engine |
-| [Fabric.js](http://fabricjs.com/) | Canvas-based WYSIWYG editing | Interactive canvas with object manipulation |
-| [pdf-lib](https://pdf-lib.js.org/) | PDF modification and export | Create/modify PDFs in JavaScript |
-| [fontkit](https://github.com/foliojs/fontkit) | Font embedding support | Required by pdf-lib for custom fonts |
+| Library                                       | Purpose                      | CDN                                         |
+| --------------------------------------------- | ---------------------------- | ------------------------------------------- |
+| [PDF.js](https://mozilla.github.io/pdf.js/)   | PDF rendering in canvas      | Mozilla's PDF rendering engine              |
+| [Fabric.js](http://fabricjs.com/)             | Canvas-based WYSIWYG editing | Interactive canvas with object manipulation |
+| [pdf-lib](https://pdf-lib.js.org/)            | PDF modification and export  | Create/modify PDFs in JavaScript            |
+| [fontkit](https://github.com/foliojs/fontkit) | Font embedding support       | Required by pdf-lib for custom fonts        |
 
 ### How It Works
 
@@ -145,21 +145,26 @@ free-pdf/
 
 ## Getting Started
 
+### WalletConnect (verified wallet payments)
+
+For verified wallet payments via WalletConnect, build the bundle:
+
+```bash
+npm install
+npm run build:wallet
+```
+
+This creates `js/wallet-connect.bundle.js`. Get a WalletConnect Project ID at [cloud.walletconnect.com](https://cloud.walletconnect.com) and update `WALLETCONNECT_PROJECT_ID` in `js/wallet-connect-src.js` before building.
+
 ### Local Development
 
 1. Clone the repository.
-2. Serve the project with a static file server:
+2. (Optional) Run `npm run build:wallet` for WalletConnect support.
+3. Start the dev server **from this project root** (free-pdf, not p2pago or another repo):
    ```bash
-   # Python
-   python -m http.server 8000
-
-   # Node.js
-   npx serve
-
-   # PHP
-   php -S localhost:8000
+   npm run serve
    ```
-3. Open `http://localhost:8000` (or the port you used) in your browser.
+   Open the URL printed (e.g. `http://127.0.0.1:3000`). You should see the PDF Editor welcome screen, not a directory listing. If you see "Index of …" or a file list, you are on a different server—stop that server, then run `npm run serve` from the free-pdf directory so this app is what’s on the port. The script prefers port 3000 so the ZKP2P Peer extension can detect the page for Venmo/Cash App.
 
 ### GitHub Pages Deployment
 

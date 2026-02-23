@@ -14,6 +14,8 @@ export class CanvasManager {
         this._restoringPages = new Set(); // pageId currently being restored from history
         /** Optional callback when undo/redo stacks change (e.g. to update toolbar buttons) */
         this._onHistoryChange = null;
+        /** Optional callback when document content is modified (e.g. for unsaved-changes warning) */
+        this._onDocumentModified = null;
 
         // Tool settings
         this.settings = {
@@ -123,6 +125,11 @@ export class CanvasManager {
         this._onHistoryChange = typeof callback === 'function' ? callback : null;
     }
 
+    /** Register callback when document content is modified (object:added, object:modified, object:removed) */
+    setOnDocumentModified(callback) {
+        this._onDocumentModified = typeof callback === 'function' ? callback : null;
+    }
+
     /**
      * Set up canvas event listeners
      * @param {fabric.Canvas} canvas - Fabric.js canvas
@@ -130,22 +137,28 @@ export class CanvasManager {
      */
     setupCanvasEvents(canvas, pageId) {
         // Track modifications for undo/redo
+        const onContentChange = () => {
+            this._onDocumentModified?.();
+        };
         canvas.on('object:added', (e) => {
             if (this._restoringPages.has(pageId)) return;
             if (e?.target && !e.target._fromHistory) {
                 this.saveState(pageId);
+                onContentChange();
             }
         });
 
         canvas.on('object:modified', () => {
             if (this._restoringPages.has(pageId)) return;
             this.saveState(pageId);
+            onContentChange();
         });
 
         canvas.on('object:removed', (e) => {
             if (this._restoringPages.has(pageId)) return;
             if (e?.target && !e.target._fromHistory) {
                 this.saveState(pageId);
+                onContentChange();
             }
         });
 

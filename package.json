@@ -1,0 +1,19 @@
+{
+  "name": "free-pdf",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare-pwa": "node scripts/prepare-pwa.mjs",
+    "serve": "node scripts/serve.mjs",
+    "build:wallet": "vite build --config vite.wallet.config.js",
+    "build:favicons": "node scripts/build-favicons.mjs",
+    "favicon:transparent": "node scripts/checkerboard-to-transparent.mjs favicon-concept-v2.png favicon-concept-v2-transparent.png && node scripts/checkerboard-to-transparent.mjs favicon-target.png favicon-target-transparent.png"
+  },
+  "dependencies": {
+    "@walletconnect/ethereum-provider": "^2.17.0"
+  },
+  "devDependencies": {
+    "sharp": "^0.33.5",
+    "vite": "^5.0.0"
+  }
+}

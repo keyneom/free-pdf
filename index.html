@@ -3,7 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#2563eb">
     <title>PDF Editor - Online PDF Editing Tool</title>
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="favicon-16x16.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
     <link rel="stylesheet" href="css/styles.css">
     <!-- PDF.js for rendering PDFs -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
@@ -16,10 +21,10 @@
     <!-- QR code: generate + scan for vault transfer -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
-    <!-- ethers v5 (required by p2pago SDK) -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/ethers/5.7.2/ethers.umd.min.js"></script>
-    <!-- p2pago ZKP2P Donate SDK (local build from ../p2pago) -->
-    <script src="js/vendor/zkp2p-donate.js"></script>
+    <!-- ethers v6 (required by p2pago SDK - uses AbiCoder.defaultAbiCoder) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/ethers/6.9.0/ethers.umd.min.js"></script>
+    <!-- WalletConnect for verified wallet payments (built via npm run build:wallet) -->
+    <script src="js/wallet-connect.bundle.js" defer></script>
 </head>
 <body>
     <div id="app">
@@ -840,6 +845,61 @@
             </div>
         </div>
 
+        <!-- Payment method modal (wallet vs Venmo, shown after choosing pay amount) -->
+        <div id="payment-method-modal" class="modal hidden">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h3>Choose payment method</h3>
+                    <button class="modal-close" id="payment-method-modal-close">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <p class="payment-method-intro">How would you like to pay?</p>
+                    <div id="payment-method-options" class="payment-method-options">
+                        <!-- Populated by JS: Venmo first if no wallet, else wallet first -->
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Pay with wallet modal (address + QR, after choosing wallet) -->
+        <div id="pay-wallet-modal" class="modal hidden">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h3>Pay with crypto</h3>
+                    <button class="modal-close" id="pay-wallet-modal-close">&times;</button>
+                </div>
+                <div class="modal-body">
+                    <div class="pay-wallet-network-row">
+                        <label for="pay-wallet-network">Network</label>
+                        <select id="pay-wallet-network" class="pay-wallet-network-select">
+                            <option value="8453">Base (USDC)</option>
+                            <option value="1">Ethereum</option>
+                            <option value="137">Polygon</option>
+                            <option value="42161">Arbitrum</option>
+                            <option value="10">Optimism</option>
+                        </select>
+                    </div>
+                    <p class="pay-wallet-send-instruction">Send to this address on the selected network:</p>
+                    <div class="pay-wallet-address-row">
+                        <code id="pay-wallet-address" class="pay-wallet-address"></code>
+                        <button type="button" class="btn btn-secondary" id="pay-wallet-copy">Copy</button>
+                    </div>
+                    <div id="pay-wallet-qr" class="pay-wallet-qr"></div>
+                    <div id="pay-wallet-amount-row" class="pay-wallet-amount-row hidden">
+                        <label for="pay-wallet-amount" id="pay-wallet-amount-label">Amount</label>
+                        <input type="number" id="pay-wallet-amount" class="pay-wallet-amount-input" min="0" step="any" placeholder="0">
+                    </div>
+                    <p class="pay-wallet-hint" id="pay-wallet-hint">Send USDC to the address above.</p>
+                    <div id="pay-wallet-connect-row" class="pay-wallet-connect-row hidden">
+                        <button type="button" class="btn btn-primary" id="pay-wallet-connect-btn">Connect wallet & send (verified)</button>
+                    </div>
+                    <div class="pay-wallet-manual-row">
+                        <button type="button" class="btn btn-secondary" id="pay-wallet-sent">I've sent</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
         <!-- Pay to use prompt modal -->
         <div id="support-prompt-modal" class="modal hidden">
             <div class="modal-content">
@@ -851,19 +911,19 @@
                     <p class="support-prompt-intro">Choose how you'd like to pay. Increase the amount to extend the time or number of document exports before being prompted again.</p>
                     <div class="support-prompt-amount-row">
                         <label for="support-prompt-amount">Amount ($)</label>
-                        <input type="number" id="support-prompt-amount" class="support-prompt-amount-input" min="0.5" step="0.5" value="1">
+                        <input type="number" id="support-prompt-amount" class="support-prompt-amount-input" min="0.01" step="any" value="1">
                     </div>
                     <div class="support-prompt-options">
                         <button type="button" class="btn btn-primary support-pay-btn" data-mode="time" id="support-pay-time">
-                            Pay to use for<span id="support-time-label"> 1 week</span>
+                            Pay to use for&#160;<span id="support-time-label">1 week</span>
                         </button>
                         <button type="button" class="btn btn-primary support-pay-btn" data-mode="uses" id="support-pay-uses">
-                            Pay to use for<span id="support-uses-label"> 5 </span>document exports
+                            Pay to use for&#160;<span id="support-uses-label">5</span>&#160;document exports
                         </button>
+                        <p class="support-prompt-skip">
+                            <a href="#" id="support-prompt-skip-link">Skip for now</a>
+                        </p>
                     </div>
-                    <p class="support-prompt-skip">
-                        <a href="#" id="support-prompt-skip-link">Skip for now</a>
-                    </p>
                 </div>
             </div>
         </div>
@@ -875,6 +935,8 @@
         </div>
     </div>
 
+    <!-- p2pago SDK (loaded from GitHub via jsDelivr; ethers must load first) -->
+    <script src="https://cdn.jsdelivr.net/gh/keyneom/p2pago@main/docs/zkp2p-donate.js"></script>
     <script src="js/app.js" type="module"></script>
 </body>
 </html>
